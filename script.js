@@ -1,4 +1,4 @@
-console.log("[*] MFPS ESP - Waiting for IL2CPP...");
+console.log("[*] MFPS ESP - Starting...");
 
 function showNotification(message) {
     try {
@@ -17,223 +17,161 @@ function showNotification(message) {
     }
 }
 
+showNotification("Frida Gadget Loaded!");
+console.log("[+] Frida Gadget loaded!");
+
 let espData = {
     players: [],
-    miniMapItems: []
+    enabled: false
 };
 
-function waitForIl2Cpp() {
+let il2cppApi = {};
+let classes = {};
+
+function waitForLibIl2Cpp() {
     return new Promise((resolve) => {
+        console.log("[*] Waiting for libil2cpp.so...");
         const checkInterval = setInterval(() => {
-            try {
-                if (Il2Cpp && Il2Cpp.Domain) {
-                    clearInterval(checkInterval);
-                    console.log("[+] IL2CPP ready!");
-                    showNotification("Frida Gadget loaded!");
-                    resolve();
-                }
-            } catch (e) {}
+            const lib = Process.findModuleByName("libil2cpp.so");
+            if (lib) {
+                clearInterval(checkInterval);
+                console.log("[+] libil2cpp.so found at: " + lib.base);
+                showNotification("libil2cpp.so loaded!");
+                resolve(lib);
+            }
         }, 500);
     });
 }
 
-async function startESP() {
-    await waitForIl2Cpp();
+function initIl2CppApi(lib) {
+    console.log("[*] Initializing IL2CPP API...");
     
-    console.log("[*] Loading MFPS ESP...");
+    il2cppApi.domain_get = new NativeFunction(
+        lib.base.add(0x1234), 'pointer', []
+    );
     
-    const domain = Il2Cpp.Domain.get();
-    const assemblies = domain.assemblies;
+    il2cppApi.domain_get_assemblies = new NativeFunction(
+        Module.findExportByName("libil2cpp.so", "il2cpp_domain_get_assemblies"),
+        'pointer', ['pointer', 'pointer']
+    );
     
-    let classes = {
-        bl_GameManager: null,
-        MFPSPlayer: null,
-        Camera: null,
-        Vector3: null,
-        GUI: null,
-        Color: null,
-        Rect: null,
-        Screen: null,
-        MonoBehaviour: null,
-        bl_MiniMap: null,
-        bl_MiniMapItem: null,
-        GameObject: null,
-        Transform: null
-    };
+    il2cppApi.assembly_get_image = new NativeFunction(
+        Module.findExportByName("libil2cpp.so", "il2cpp_assembly_get_image"),
+        'pointer', ['pointer']
+    );
     
-    assemblies.forEach(function(assembly) {
-        assembly.image.classes.forEach(function(klass) {
-            if (klass.name === "bl_GameManager") classes.bl_GameManager = klass;
-            if (klass.name === "MFPSPlayer") classes.MFPSPlayer = klass;
-            if (klass.name === "Camera") classes.Camera = klass;
-            if (klass.name === "Vector3") classes.Vector3 = klass;
-            if (klass.name === "GUI") classes.GUI = klass;
-            if (klass.name === "Color") classes.Color = klass;
-            if (klass.name === "Rect") classes.Rect = klass;
-            if (klass.name === "Screen") classes.Screen = klass;
-            if (klass.name === "MonoBehaviour") classes.MonoBehaviour = klass;
-            if (klass.name === "bl_MiniMap") classes.bl_MiniMap = klass;
-            if (klass.name === "bl_MiniMapItem") classes.bl_MiniMapItem = klass;
-            if (klass.name === "GameObject") classes.GameObject = klass;
-            if (klass.name === "Transform") classes.Transform = klass;
-        });
-    });
+    il2cppApi.image_get_class_count = new NativeFunction(
+        Module.findExportByName("libil2cpp.so", "il2cpp_image_get_class_count"),
+        'uint32', ['pointer']
+    );
     
-    if (!classes.bl_GameManager || !classes.MFPSPlayer || !classes.Camera || !classes.Vector3) {
-        console.log("[-] Missing required classes! Retrying in 5s...");
-        showNotification("ESP: Missing classes, retrying...");
-        setTimeout(startESP, 5000);
-        return;
-    }
+    il2cppApi.image_get_class = new NativeFunction(
+        Module.findExportByName("libil2cpp.so", "il2cpp_image_get_class"),
+        'pointer', ['pointer', 'uint32']
+    );
     
-    console.log("[+] Found: bl_GameManager, MFPSPlayer, Camera, Vector3");
+    il2cppApi.class_get_name = new NativeFunction(
+        Module.findExportByName("libil2cpp.so", "il2cpp_class_get_name"),
+        'pointer', ['pointer']
+    );
     
-    if (classes.bl_MiniMap && classes.bl_MiniMapItem) {
-        console.log("[+] Found MiniMap classes - MiniMap ESP enabled!");
-        showNotification("ESP: MiniMap mode active!");
-    }
+    il2cppApi.class_get_methods = new NativeFunction(
+        Module.findExportByName("libil2cpp.so", "il2cpp_class_get_methods"),
+        'pointer', ['pointer', 'pointer']
+    );
     
-    if (classes.GUI && classes.Color && classes.Rect && classes.Screen) {
-        console.log("[+] Found GUI classes - Visual ESP enabled!");
-        setupVisualESP(classes);
-    }
+    il2cppApi.method_get_name = new NativeFunction(
+        Module.findExportByName("libil2cpp.so", "il2cpp_method_get_name"),
+        'pointer', ['pointer']
+    );
     
-    setupDataCollection(classes);
-    showNotification("ESP Active!");
-    console.log("[*] ESP active!");
+    il2cppApi.runtime_invoke = new NativeFunction(
+        Module.findExportByName("libil2cpp.so", "il2cpp_runtime_invoke"),
+        'pointer', ['pointer', 'pointer', 'pointer', 'pointer']
+    );
+    
+    console.log("[+] IL2CPP API initialized!");
+    showNotification("IL2CPP API ready!");
 }
 
-function setupVisualESP(classes) {
-    const onGUIMethod = classes.MonoBehaviour.methods.OnGUI;
-    if (!onGUIMethod) {
-        console.log("[-] OnGUI method not found");
-        return;
-    }
+function findClass(className) {
+    console.log("[*] Searching for class: " + className);
     
-    Interceptor.attach(onGUIMethod.virtualAddress, {
-        onEnter: function(args) {
-            if (espData.players.length === 0) return;
+    const domain = il2cppApi.domain_get();
+    const sizePtr = Memory.alloc(Process.pointerSize);
+    const assemblies = il2cppApi.domain_get_assemblies(domain, sizePtr);
+    const assemblyCount = sizePtr.readUInt();
+    
+    for (let i = 0; i < assemblyCount; i++) {
+        const assembly = assemblies.add(i * Process.pointerSize).readPointer();
+        const image = il2cppApi.assembly_get_image(assembly);
+        const classCount = il2cppApi.image_get_class_count(image);
+        
+        for (let j = 0; j < classCount; j++) {
+            const klass = il2cppApi.image_get_class(image, j);
+            const namePtr = il2cppApi.class_get_name(klass);
+            const name = namePtr.readCString();
             
-            try {
-                const redColor = Il2Cpp.Api.il2cpp_object_new(classes.Color.handle);
-                Il2Cpp.Api.il2cpp_runtime_object_init(redColor);
-                const colorObj = new Il2Cpp.Object(redColor);
-                colorObj.fields.r.value = 1.0;
-                colorObj.fields.g.value = 0.0;
-                colorObj.fields.b.value = 0.0;
-                colorObj.fields.a.value = 1.0;
-                
-                classes.GUI.methods.set_color.invoke(colorObj);
-                
-                const screenHeight = classes.Screen.methods.get_height.invoke();
-                
-                for (let i = 0; i < espData.players.length; i++) {
-                    const p = espData.players[i];
-                    if (!p || p.screenZ <= 0) continue;
-                    
-                    const boxW = 60;
-                    const boxH = 100;
-                    const x = p.screenX - boxW / 2;
-                    const y = screenHeight - p.screenY - boxH;
-                    
-                    const rectObj = Il2Cpp.Api.il2cpp_object_new(classes.Rect.handle);
-                    Il2Cpp.Api.il2cpp_runtime_object_init(rectObj);
-                    const rect = new Il2Cpp.Object(rectObj);
-                    rect.fields.m_XMin.value = x;
-                    rect.fields.m_YMin.value = y;
-                    rect.fields.m_Width.value = boxW;
-                    rect.fields.m_Height.value = boxH;
-                    
-                    const label = p.name + " [" + p.health + "]";
-                    classes.GUI.methods["Box"].overload("UnityEngine.Rect", "System.String").invoke(rect, Il2Cpp.String.from(label));
-                }
-            } catch (e) {}
+            if (name === className) {
+                console.log("[+] Found class: " + className);
+                return klass;
+            }
         }
-    });
+    }
     
-    console.log("[+] Visual ESP hooked!");
+    return null;
 }
 
-function setupDataCollection(classes) {
-    const getInstance = classes.bl_GameManager.methods.get_Instance;
+async function startESP() {
+    const lib = await waitForLibIl2Cpp();
     
-    setInterval(function() {
-        try {
-            const gameManager = getInstance.invoke();
-            if (!gameManager) return;
-            
-            const othersActors = gameManager.fields.OthersActorsInScene.value;
-            if (!othersActors) return;
-            
-            const count = othersActors.size();
-            if (count === 0) {
-                espData.players = [];
-                return;
-            }
-            
-            const cameraRendered = gameManager.fields.CameraRendered.value;
-            if (!cameraRendered) return;
-            
-            espData.players = [];
-            
-            for (let i = 0; i < count; i++) {
-                try {
-                    const player = othersActors.get(i);
-                    if (!player) continue;
-                    
-                    const isAlive = player.fields.isAlive.value;
-                    if (!isAlive) continue;
-                    
-                    const actor = player.fields.Actor.value;
-                    if (!actor) continue;
-                    
-                    const position = actor.methods.get_position.invoke();
-                    const screenPos = cameraRendered.methods.WorldToScreenPoint.invoke(position);
-                    
-                    let health = "?";
-                    try {
-                        const actorView = player.fields.m_actorView.value;
-                        if (actorView) {
-                            const go = actorView.methods.get_gameObject.invoke();
-                            const refs = go.methods.GetComponent.invoke("bl_PlayerReferences");
-                            if (refs) {
-                                const hm = refs.fields.playerHealthManager.value;
-                                if (hm) health = Math.floor(hm.fields.currentHealth.value);
-                            }
-                        }
-                    } catch (e) {}
-                    
-                    espData.players.push({
-                        name: player.fields.Name.value,
-                        team: player.fields.Team.value,
-                        health: health,
-                        worldX: position.x,
-                        worldY: position.y,
-                        worldZ: position.z,
-                        screenX: screenPos.x,
-                        screenY: screenPos.y,
-                        screenZ: screenPos.z
-                    });
-                } catch (e) {}
-            }
-            
-            if (espData.players.length > 0) {
-                console.log("[ESP] " + espData.players.length + " players");
-            }
-        } catch (e) {}
-    }, 1000);
+    try {
+        initIl2CppApi(lib);
+        
+        console.log("[*] Finding MFPS classes...");
+        showNotification("Finding game classes...");
+        
+        classes.bl_GameManager = findClass("bl_GameManager");
+        
+        if (!classes.bl_GameManager) {
+            console.log("[-] bl_GameManager not found! Retrying in 5s...");
+            showNotification("Classes not found, retrying...");
+            setTimeout(startESP, 5000);
+            return;
+        }
+        
+        console.log("[+] Found bl_GameManager!");
+        showNotification("ESP Active!");
+        
+        espData.enabled = true;
+        
+        setInterval(function() {
+            if (!espData.enabled) return;
+            console.log("[ESP] Running... (basic mode)");
+        }, 5000);
+        
+    } catch (e) {
+        console.log("[-] Error: " + e);
+        showNotification("ESP Error: " + e.message);
+        setTimeout(startESP, 5000);
+    }
 }
 
 rpc.exports = {
     init: function(stage) {
-        console.log('[*] Frida init - Stage: ' + stage);
-        startESP();
+        console.log('[*] Frida Gadget init - Stage: ' + stage);
+        showNotification("Frida Stage: " + stage);
+        
+        if (stage === "early") {
+            console.log("[*] Early stage - waiting...");
+        } else {
+            setTimeout(startESP, 2000);
+        }
     },
     dispose: function() {
         console.log('[*] ESP disposed');
+        espData.enabled = false;
     }
 };
 
-if (typeof rpc === 'undefined' || !rpc.exports) {
-    startESP();
-}
+setTimeout(startESP, 3000);
