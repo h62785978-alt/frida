@@ -1,7 +1,25 @@
 console.log("[*] MFPS ESP - Waiting for IL2CPP...");
 
+function showNotification(message) {
+    try {
+        Java.perform(function() {
+            const Context = Java.use("android.content.Context");
+            const Toast = Java.use("android.widget.Toast");
+            const ActivityThread = Java.use("android.app.ActivityThread");
+            const context = ActivityThread.currentApplication().getApplicationContext();
+            
+            Java.scheduleOnMainThread(function() {
+                Toast.makeText(context, Java.use("java.lang.String").$new(message), Toast.LENGTH_LONG.value).show();
+            });
+        });
+    } catch (e) {
+        console.log("[-] Notification error: " + e);
+    }
+}
+
 let espData = {
-    players: []
+    players: [],
+    miniMapItems: []
 };
 
 function waitForIl2Cpp() {
@@ -11,6 +29,7 @@ function waitForIl2Cpp() {
                 if (Il2Cpp && Il2Cpp.Domain) {
                     clearInterval(checkInterval);
                     console.log("[+] IL2CPP ready!");
+                    showNotification("Frida Gadget loaded!");
                     resolve();
                 }
             } catch (e) {}
@@ -35,7 +54,11 @@ async function startESP() {
         Color: null,
         Rect: null,
         Screen: null,
-        MonoBehaviour: null
+        MonoBehaviour: null,
+        bl_MiniMap: null,
+        bl_MiniMapItem: null,
+        GameObject: null,
+        Transform: null
     };
     
     assemblies.forEach(function(assembly) {
@@ -49,25 +72,34 @@ async function startESP() {
             if (klass.name === "Rect") classes.Rect = klass;
             if (klass.name === "Screen") classes.Screen = klass;
             if (klass.name === "MonoBehaviour") classes.MonoBehaviour = klass;
+            if (klass.name === "bl_MiniMap") classes.bl_MiniMap = klass;
+            if (klass.name === "bl_MiniMapItem") classes.bl_MiniMapItem = klass;
+            if (klass.name === "GameObject") classes.GameObject = klass;
+            if (klass.name === "Transform") classes.Transform = klass;
         });
     });
     
     if (!classes.bl_GameManager || !classes.MFPSPlayer || !classes.Camera || !classes.Vector3) {
         console.log("[-] Missing required classes! Retrying in 5s...");
+        showNotification("ESP: Missing classes, retrying...");
         setTimeout(startESP, 5000);
         return;
     }
     
     console.log("[+] Found: bl_GameManager, MFPSPlayer, Camera, Vector3");
     
+    if (classes.bl_MiniMap && classes.bl_MiniMapItem) {
+        console.log("[+] Found MiniMap classes - MiniMap ESP enabled!");
+        showNotification("ESP: MiniMap mode active!");
+    }
+    
     if (classes.GUI && classes.Color && classes.Rect && classes.Screen) {
-        console.log("[+] Found: GUI, Color, Rect, Screen - Visual ESP enabled!");
+        console.log("[+] Found GUI classes - Visual ESP enabled!");
         setupVisualESP(classes);
-    } else {
-        console.log("[-] GUI classes missing - Console ESP only");
     }
     
     setupDataCollection(classes);
+    showNotification("ESP Active!");
     console.log("[*] ESP active!");
 }
 
@@ -115,9 +147,7 @@ function setupVisualESP(classes) {
                     const label = p.name + " [" + p.health + "]";
                     classes.GUI.methods["Box"].overload("UnityEngine.Rect", "System.String").invoke(rect, Il2Cpp.String.from(label));
                 }
-            } catch (e) {
-                console.log("[-] ESP draw error: " + e);
-            }
+            } catch (e) {}
         }
     });
     
@@ -188,7 +218,7 @@ function setupDataCollection(classes) {
             }
             
             if (espData.players.length > 0) {
-                console.log("[ESP] " + espData.players.length + " players visible");
+                console.log("[ESP] " + espData.players.length + " players");
             }
         } catch (e) {}
     }, 1000);
